@@ -7,31 +7,48 @@ on:
 
 jobs:
   analyze-and-test:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install PSScriptAnalyzer and Pester
+      - name: Ensure PSScriptAnalyzer and Pester v5
         shell: pwsh
         run: |
-          Install-Module PSScriptAnalyzer -Force -AllowClobber -Scope CurrentUser
-          Install-Module Pester -Force -AllowClobber -Scope CurrentUser -MinimumVersion 5.0.0
+          if (-not (Get-Module -ListAvailable -Name PSScriptAnalyzer)) {
+            Install-Module -Name PSScriptAnalyzer -Force -AllowClobber -Scope CurrentUser
+          }
+          $pester = Get-Module -ListAvailable -Name Pester | Where-Object { $_.Version -ge [version]'5.0.0' }
+          if (-not $pester) {
+            Install-Module -Name Pester -Force -AllowClobber -Scope CurrentUser -MinimumVersion 5.0.0
+          }
 
-      - name: PSScriptAnalyzer (no errors)
+      - name: PSScriptAnalyzer (zero errors and warnings)
         shell: pwsh
         run: |
-          $files = @('./New-PoshWebGUI.ps1', './New-PoshWebGUI.psm1', './Examples/SimpleTaskManager.ps1')
+          $files = @(
+            './New-PoshWebGUI.ps1',
+            './New-PoshWebGUI.psm1',
+            './New-PoshWebGUI.psd1',
+            './Examples/SimpleTaskManager.ps1',
+            './Tests/New-PoshWebGUI.Tests.ps1'
+          )
           $results = foreach ($file in $files) {
             Invoke-ScriptAnalyzer -Path $file -Severity Error, Warning
           }
-          $results | Format-Table -AutoSize
-          $errors = $results | Where-Object { $_.Severity -eq 'Error' }
-          if ($errors) { throw "PSScriptAnalyzer found $($errors.Count) error(s)." }
+          if ($results) {
+            $results | Format-Table -AutoSize
+            throw "PSScriptAnalyzer found $($results.Count) error(s) or warning(s)."
+          }
 
-      - name: Pester tests
+      - name: Pester behavioral tests
         shell: pwsh
         run: |
+          Import-Module -Name Pester -MinimumVersion 5.0.0 -Force
           $result = Invoke-Pester ./Tests -Output Detailed -PassThru
           if ($result.FailedCount -gt 0 -or $result.FailedContainersCount -gt 0) {
-            throw "Pester found $($result.FailedCount) failed test(s), $($result.FailedContainersCount) failed container(s)."
+            throw "Pester found $($result.FailedCount) failed test(s) and $($result.FailedContainersCount) failed container(s)."
           }
